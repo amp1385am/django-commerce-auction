@@ -1,8 +1,8 @@
 import os
 import webbrowser
 from datetime import datetime
-
 import requests
+import keyring
 
 from PySide6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout,
@@ -938,23 +938,32 @@ class MainWindow(QMainWindow):
         settings = QSettings("AMPGuard", "Auth")
         settings.setValue("type", self.auth_config["type"])
         settings.setValue("basic_user", self.auth_config["basic"]["username"])
-        settings.setValue("basic_pass", self.auth_config["basic"]["password"])
-        settings.setValue("cookie", self.auth_config["cookie"])
-        settings.setValue("bearer", self.auth_config["bearer"])
+
+        # رمز و توکن‌ها دیگر در QSettings ذخیره نمی‌شوند؛ به keyring سپرده می‌شوند
+        try:
+            keyring.set_password("AMPGuard", "basic_pass", self.auth_config["basic"]["password"])
+            keyring.set_password("AMPGuard", "cookie", self.auth_config["cookie"])
+            keyring.set_password("AMPGuard", "bearer", self.auth_config["bearer"])
+        except Exception as e:
+            self.terminal.append_colored(f"[ERROR] Could not save credentials securely: {e}")
 
     def load_auth_settings(self):
         settings = QSettings("AMPGuard", "Auth")
-        atype = str(settings.value("type", "None"))
-        if atype not in self.AUTH_TYPES:
-            atype = "None"
+
+        def _safe_get(key):
+            try:
+                return keyring.get_password("AMPGuard", key) or ""
+            except Exception:
+                return ""
+
         self.auth_config = {
-            "type": atype,
+            "type": settings.value("type", "None"),
             "basic": {
-                "username": str(settings.value("basic_user", "")),
-                "password": str(settings.value("basic_pass", "")),
+                "username": settings.value("basic_user", ""),
+                "password": _safe_get("basic_pass"),
             },
-            "cookie": str(settings.value("cookie", "")),
-            "bearer": str(settings.value("bearer", "")),
+            "cookie": _safe_get("cookie"),
+            "bearer": _safe_get("bearer"),
         }
 
     # ══════════════════════════════════════════════════
