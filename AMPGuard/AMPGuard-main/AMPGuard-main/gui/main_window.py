@@ -1059,43 +1059,26 @@ class MainWindow(QMainWindow):
         self._launch_scan(target)
 
     def start_api_scan(self):
-        if self._is_busy():
-            return
+            base = self.api_base_url.text().strip()
+            if not base:
+                self.terminal.append_colored("[ERROR] Base URL required for API scan")
+                return
+            endpoints_text = self.api_endpoints.toPlainText().strip()
+            if not endpoints_text:
+                self.terminal.append_colored("[ERROR] Enter at least one endpoint")
+                return
+            endpoints = [line.strip() for line in endpoints_text.splitlines() if line.strip()]
+            session = self.create_authenticated_session() if self.auth_config["type"] != "None" else None
 
-        base = self._normalize_url(self.api_base_url.text())
-        endpoints = [
-            line.strip() for line in self.api_endpoints.toPlainText().splitlines()
-            if line.strip()
-        ]
-        if not base or not endpoints:
-            self.terminal.append_colored("[ERROR] Base URL and endpoints are required.")
-            return
+            self.api_worker = APIScanWorker(base, endpoints, session=session, delay=self.request_delay)
+            self.api_worker.log_signal.connect(self.terminal.append_colored)
+            self.api_worker.finished_signal.connect(self.api_scan_finished)
+            self.workers.append(self.api_worker)
+            self.api_worker.start()
 
-        self._multi_mode = False
-        self._multi_queue = []
-        self._active_target = base
-
-        self.terminal.clear()
-        self.terminal.append_colored("[SYSTEM] Reminder: scan only systems you are authorized to test.")
-        if self.auth_config["type"] != "None":
-            self.terminal.append_colored(f"[SYSTEM] Using authentication: {self.auth_config['type']}")
-        self.terminal.append_colored(
-            f"[SYSTEM] Rate limiting: {self.request_delay:.1f} s delay between requests"
-        )
-
-        self._set_busy(True)
-        self._reset_results()
-        self._prune_workers()
-        self.sidebar.setCurrentRow(0)  # show results on the Dashboard
-
-        worker = APIScanWorker(
-            base, endpoints, session=self._make_session(), delay=self.request_delay
-        )
-        worker.log_signal.connect(self.terminal.append_colored)
-        worker.vuln_found_signal.connect(self.add_vuln_live)
-        worker.finished_signal.connect(self._on_scan_finished)
-        self.workers.append(worker)
-        worker.start()
+    def api_scan_finished(self, vulns):
+        for v in vulns:
+            self.add_vuln_live(v)
 
     def _on_scan_finished(self, vulnerabilities: list):
         """Shared finish handler for single / multi / API scans."""

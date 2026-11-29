@@ -2,7 +2,6 @@ from PySide6.QtCore import QThread, Signal
 import time
 
 from core.scanner import WebScanner
-from requests import session
 from core.api_scanner import APIScanner
 
 
@@ -78,7 +77,6 @@ class ScanWorker(QThread):
 class APIScanWorker(QThread):
 
     log_signal = Signal(str)
-    vuln_found_signal = Signal(dict)
     finished_signal = Signal(list)
 
     def __init__(self, base_url, endpoints, session=None, delay=0.2):
@@ -95,7 +93,7 @@ class APIScanWorker(QThread):
             session=self.custom_session,
             delay=self.delay
         )
-        scanner.vuln_callback = self.vuln_found_signal.emit
-        self.log_signal.emit("[SYSTEM] API scanner initialized.")
-        result = scanner.scan(self.log_signal.emit)
-        self.finished_signal.emit(result)
+        self.log_signal.emit(f"[API] Starting scan on {self.base_url}")
+        vulnerabilities = scanner.scan(self.log_signal.emit)
+        self.log_signal.emit(f"[API] Scan finished. Found {len(vulnerabilities)} vulnerabilities")
+        self.finished_signal.emit(vulnerabilities)
