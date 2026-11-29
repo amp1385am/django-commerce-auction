@@ -116,6 +116,8 @@ class WebScanner:
             self.check_lfi(log_callback)
             self.check_ssrf(log_callback)
             self.check_csrf(log_callback)
+            self.check_open_redirect(log_callback)
+            self.check_host_header_injection(log_callback)
 
         self.target = self.base_target
 
@@ -241,6 +243,9 @@ class WebScanner:
             "..\\..\\..\\windows\\system32\\drivers\\etc\\hosts",
         ]
 
+        # NOTE: "localhost" and "SYSTEM" were removed from the signature list
+        # below - they matched normal page content constantly and produced
+        # false positives on almost every target.
         lfi_params = ["file", "page", "path", "template", "view", "include", "doc", "document", "load"]
         lfi_signatures = ["root:x:", "root:0:0", "[fonts]", "# Copyright"]
 
@@ -293,6 +298,7 @@ class WebScanner:
                        "next", "target", "dest", "destination", "callback",
                        "fetch", "proxy", "image", "file", "load"]
 
+        # NOTE: "localhost" was removed here too, same false-positive reason.
         ssrf_signatures = [
             "ami-id", "instance-id", "local-ipv4",
             "computeMetadata", "project-id",
@@ -340,7 +346,7 @@ class WebScanner:
                                 break
 
     # ══════════════════════════════════════════════════════════════════════
-    #  CSRF DETECTION  (with diagnostic logging)
+    #  CSRF DETECTION  (now with diagnostic logging for SPA/JS-rendered sites)
     # ══════════════════════════════════════════════════════════════════════
 
     def check_csrf(self, log_callback):
@@ -492,7 +498,7 @@ class WebScanner:
             log_callback("[INFO] Directory scan started")
 
         # Fetch a path that almost certainly doesn't exist, to learn what this
-        # site's "not found" / SPA fallback response looks like. If every
+        # site's "not found" / SPA fallback response looks like. If a
         # bruteforced path returns something nearly identical to this, it's
         # just the SPA's catch-all route, not a real endpoint.
         baseline = self.safe_get(
@@ -525,3 +531,199 @@ class WebScanner:
                     log_callback,
                     detail=f"HTTP {response.status_code}"
                 )
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  OPEN REDIRECT
+    # ══════════════════════════════════════════════════════════════════════
+
+    def check_open_redirect(self, log_callback):
+        """
+        Looks for parameters whose value is sent straight into the Location
+        header - if the server 3xx-redirects to evil.com, it's vulnerable.
+        """
+        if log_callback:
+            log_callback(f"[INFO] Open Redirect check: {self.target}")
+
+        redirect_params = [
+            "redirect", "redirect_url", "redirect_uri", "return",
+            "return_url", "returnTo", "next", "url", "goto",
+            "continue", "destination", "dest", "target", "redir",
+            "r", "u", "link", "forward", "location", "back",
+        ]
+
+        payloads = [
+            "https://evil.com",
+            "//evil.com",
+            "//evil.com/",
+            "/\\evil.com",
+            "https:evil.com",
+            "/%09/evil.com",  # tab bypass
+            "//%09evil.com",
+            "https://evil%E3%80%82com",  # Unicode dot
+            "http://0/evil.com",
+            "https://evil.com%23@target.com",  # @ trick
+        ]
+
+        for param in redirect_params:
+            for payload in payloads:
+                response = self.safe_get(
+                    self.target,
+                    params={param: payload},
+                )
+                if not response:
+                    continue
+
+                if response.history:
+                    for hist_resp in response.history:
+                        location = hist_resp.headers.get("Location", "")
+                        if "evil.com" in location:
+                            self.add_vuln(
+                                "Open Redirect",
+                                self.target,
+                                "High",
+                                log_callback,
+                                detail=(
+                                    f"GET ?{param}={payload} -> "
+                                    f"HTTP {hist_resp.status_code} "
+                                    f"Location: {location}"
+                                )
+                            )
+                            return
+
+                body_lower = response.text.lower()
+                if "evil.com" in body_lower:
+                    if any(kw in body_lower for kw in [
+                        "meta http-equiv", "window.location",
+                        "document.location", "location.href",
+                        "location.replace"
+                    ]):
+                        self.add_vuln(
+                            "Open Redirect (Client-side)",
+                            self.target,
+                            "Medium",
+                            log_callback,
+                            detail=(
+                                f"GET ?{param}={payload} -> "
+                                f"evil.com found in JS/meta redirect"
+                            )
+                        )
+                        return
+
+    # ══════════════════════════════════════════════════════════════════════
+    #  HOST HEADER INJECTION
+    # ══════════════════════════════════════════════════════════════════════
+
+    def check_host_header_injection(self, log_callback):
+        """
+        Sends malicious Host header values. If the server reflects the Host
+        value in the response, or uses it for a redirect, it's vulnerable
+        (password reset poisoning, cache poisoning).
+        """
+        if log_callback:
+            log_callback(f"[INFO] Host Header Injection check: {self.target}")
+
+        real_host = urlparse(self.target).netloc
+
+        injected_hosts = [
+            "evil.com",
+            f"evil.com#{real_host}",
+            f"{real_host}.evil.com",
+            f"evil.com@{real_host}",
+        ]
+
+        for fake_host in injected_hosts:
+            response = self.safe_get(
+                self.target,
+                headers={"Host": fake_host}
+            )
+            if not response:
+                continue
+
+            body = response.text
+            body_l = body.lower()
+
+            if fake_host in body or "evil.com" in body_l:
+                self.add_vuln(
+                    "Host Header Injection",
+                    self.target,
+                    "High",
+                    log_callback,
+                    detail=(
+                        f"Host: {fake_host} -> "
+                        f"value reflected in response "
+                        f"(HTTP {response.status_code})"
+                    )
+                )
+                break
+
+            if response.history:
+                location = response.history[-1].headers.get("Location", "")
+                if "evil.com" in location:
+                    self.add_vuln(
+                        "Host Header Injection -> Open Redirect",
+                        self.target,
+                        "Critical",
+                        log_callback,
+                        detail=(
+                            f"Host: {fake_host} -> "
+                            f"redirected to {location}"
+                        )
+                    )
+                    break
+
+        forwarded_hosts = [
+            "evil.com",
+            f"{real_host}.evil.com",
+        ]
+
+        for fwd in forwarded_hosts:
+            response = self.safe_get(
+                self.target,
+                headers={
+                    "X-Forwarded-Host": fwd,
+                    "X-Host": fwd,
+                    "X-Forwarded-Server": fwd,
+                }
+            )
+            if not response:
+                continue
+
+            if fwd in response.text or "evil.com" in response.text.lower():
+                self.add_vuln(
+                    "Host Header Injection (X-Forwarded-Host)",
+                    self.target,
+                    "High",
+                    log_callback,
+                    detail=(
+                        f"X-Forwarded-Host: {fwd} -> "
+                        f"value reflected in response"
+                    )
+                )
+                break
+
+        reset_paths = [
+            "/forgot-password", "/reset-password",
+            "/password/reset", "/account/forgot",
+            "/auth/forgot", "/user/forgot-password",
+        ]
+        for path in reset_paths:
+            url = urljoin(self.target, path)
+            response = self.safe_post(
+                url,
+                data={"email": "test@test.com"},
+                headers={"Host": "evil.com"}
+            )
+            if not response:
+                continue
+            if response.status_code in [200, 302] and "evil.com" in response.text:
+                self.add_vuln(
+                    "Password Reset Poisoning",
+                    self.target,
+                    "Critical",
+                    log_callback,
+                    detail=(
+                        f"POST {path} with Host: evil.com -> "
+                        f"evil.com in response (HTTP {response.status_code})"
+                    )
+                )
+                break

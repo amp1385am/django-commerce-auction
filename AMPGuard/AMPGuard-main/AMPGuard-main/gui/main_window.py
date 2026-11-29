@@ -10,8 +10,9 @@ from PySide6.QtWidgets import (
     QProgressBar, QFrame, QListWidget, QStackedWidget,
     QTableWidget, QTableWidgetItem, QComboBox,
     QSizePolicy, QHeaderView, QDialog, QDialogButtonBox,
-    QFormLayout, QDoubleSpinBox, QTabWidget
-)
+    QScrollArea, QFormLayout, QDoubleSpinBox, QTabWidget,
+    QApplication   
+)        
 from PySide6.QtCore import Qt, QPropertyAnimation, QEasingCurve, QSettings
 from PySide6.QtGui import QColor, QFont, QTextCharFormat, QTextCursor
 
@@ -177,7 +178,11 @@ class ChartWidget(FigureCanvas):
             ax.tick_params(colors="#555")
             for spine in ax.spines.values():
                 spine.set_edgecolor("#2a2a2a")
-        self.figure.tight_layout(pad=2)
+        try:
+            self.figure.tight_layout(pad=2)
+        except Exception:
+            pass
+        self.draw()
         self.draw()
 
     def update_chart(self, vulnerabilities):
@@ -244,7 +249,11 @@ class ChartWidget(FigureCanvas):
 
         ax_pie.set_title("Severity Split", color="#00ff99", fontsize=11, pad=10)
 
-        self.figure.tight_layout(pad=2)
+        try:
+            self.figure.tight_layout(pad=2)
+        except Exception:
+            pass
+        self.draw()
         self.draw()
 
 
